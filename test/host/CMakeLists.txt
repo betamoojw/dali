@@ -27,6 +27,8 @@ add_library(dali_host STATIC
     ${DALI_SRC}/Dali/MemoryBanks/Base.cpp
     ${DALI_SRC}/Dali/MemoryBanks/Bank0.cpp
     ${DALI_SRC}/Dali/MemoryBanks/Bank1.cpp
+    ${DALI_SRC}/Dali/MemoryBanks/Bank202.cpp
+    ${DALI_SRC}/Dali/DeviceTypes/Dt51Energy.cpp
     ${DALI_SRC}/Dali/Storage/Base.cpp
 )
 target_include_directories(dali_host PUBLIC ${DALI_SRC})
@@ -41,6 +43,7 @@ add_executable(dali_host_test
     test_search.cpp
     test_memory_banks.cpp
     test_answers.cpp
+    test_energy.cpp
 )
 target_include_directories(dali_host_test PRIVATE support)
 target_link_libraries(dali_host_test PRIVATE dali_host GTest::gtest_main)

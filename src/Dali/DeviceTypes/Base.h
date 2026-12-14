@@ -37,8 +37,11 @@ namespace Dali
             /** Hardware output of this device type, nullptr if none. Slave::process() calls its process(). */
             virtual Outputs::Base *output() { return nullptr; }
 
-            /** Called by Slave::init(). */
+            /** Called by Slave::init(), before the memory banks are set up: memory banks of the device type can be added here. */
             virtual void init(Slave &slave) {}
+
+            /** Called by every Slave::process() (in the DALI task). A device type attached to several slaves is called once per slave. */
+            virtual void process(Slave &slave) {}
 
             /** Application extended configuration commands (224-254) must be received twice within 100 ms. */
             virtual bool isConfigCommand(uint8_t opcode) const { return false; }

@@ -149,7 +149,11 @@ namespace Dali
          */
         void busUnit(const BusUnitInfo &info, uint8_t index) { _bank0.busUnit(info, index); }
 
-        /** Attaches a memory bank (number 1-255). Call before init(). false if DALI_MAX_MEMORY_BANKS is reached or the number exists. */
+        /**
+         * Attaches a memory bank (number 1-255). Call before init() (or from DeviceTypes::Base::init()).
+         * false if DALI_MAX_MEMORY_BANKS is reached or the number exists.
+         * A bank with shared() = true (common for all logical units) can be attached to several slaves.
+         */
         bool addMemoryBank(MemoryBanks::Base &bank);
         /** Memory bank with this number (0 = built-in bank 0), nullptr if not implemented. */
         MemoryBanks::Base *memoryBank(uint8_t number);

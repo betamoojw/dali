@@ -194,6 +194,16 @@ slave.busUnit(unit, 0);                 // index of the slave in the device (mem
 slave.storage(storage);
 slave.addMemoryBank(bank1);
 slave.init();
+
+// luminaire information (bank 1, 0x03-0x20), only needed once: unchanged values are not saved again
+bank1.setLuminaireGtin(0x0123456789AB);
+bank1.setLuminaireId(0x0000000000000001);
+bank1.setDateOfManufacture(26, 50);     // YY, WW
+bank1.setNominalInputPower(40);         // W
+bank1.setPowerAtMinimumDimLevel(2);     // W
+bank1.setNominalMainsVoltage(220, 240); // V
+bank1.setNominalLightOutput(4000);      // lm
+bank1.setCri(90);
 ```
 
 Changed non-volatile content is saved by `slave.process()` after `DALI_NVM_SAVE_DELAY_US` (2 s) without further
@@ -202,3 +212,25 @@ CRC32; missing or damaged records give the factory values.
 
 The master helpers `selectMemoryLocation()`, `sendReadMemoryLocation()`, `sendEnableWriteMemory()` and
 `sendWriteMemoryLocation()` build the read and write sequences.
+
+## Energy reporting (device type 51, IEC 62386-252)
+
+`Dali::DeviceTypes::Dt51Energy` adds memory bank 202 (active energy and power) to the slave. Bank 202 is common
+for all logical units, so one object is attached to all slaves of the device. The application only reports the
+measured input power; the energy is integrated by the library:
+
+```
+static Dali::DeviceTypes::Dt51Energy energy(-3, -1);  // energy in mWh, power in 0.1 W
+
+relay.addDeviceType(energy);           // the same object for all slaves
+led.addDeviceType(energy);
+
+energy.setActivePower(milliwatt);      // from any task, at every change (e.g. while dimming)
+```
+
+- `setActivePower()` adds the energy of the previous power up to now and stores the new value, so every change counts.
+- `slave.process()` continues the integration for constant power and updates bank 202 (refresh well below 30 s).
+- Until the first value (or after `powerUnavailable()`) the power reads TMASK.
+- Multi-byte values (energy 48 bit, power 32 bit) are latched when their MSB is read; lock byte 0xAA latches the whole bank.
+- The energy is saved at most every `DALI_ENERGY_SAVE_INTERVAL_US` (30 s) when its shown value changed, under the key
+  `mb202` (without slave index).

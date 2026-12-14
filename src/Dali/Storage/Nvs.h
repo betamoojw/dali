@@ -1,7 +1,8 @@
 #pragma once
 #include "Dali/Platform.h"
 #if defined(DALI_ARCH_ESP32)
-  #include "nvs.h"
+  // angle brackets: "nvs.h" would find this file (Nvs.h) first on case-insensitive file systems
+  #include <nvs.h>
   #include "Dali/Storage/Base.h"
 
 namespace Dali

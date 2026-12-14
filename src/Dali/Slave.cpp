@@ -120,6 +120,19 @@ namespace Dali
         {
             Outputs::Base *output = _deviceTypes[i]->output();
             if (output) output->process();
+            _deviceTypes[i]->process(*this);
+        }
+
+        // memory bank content changed by the device (e.g. measurements), not via the bus
+        if (!_nvmPending && _storage)
+        {
+            for (uint8_t i = 0; i < _memoryBankCount; i++)
+            {
+                if (!_memoryBanks[i]->dirty()) continue;
+                _nvmPending = true;
+                _nvmChangeTime = micros();
+                break;
+            }
         }
 
         // Deferred save of changed memory banks (IEC 62386-102 9.17): after DALI_NVM_SAVE_DELAY_US without
@@ -530,6 +543,11 @@ namespace Dali
         MemoryBanks::Base *bank = memoryBank(_dtr1);
         if (!bank) return;
 
+        // reading any location releases the multi-byte latch of the other banks (9.10.5.2)
+        if (bank != &_bank0) _bank0.releaseReadLatch();
+        for (uint8_t i = 0; i < _memoryBankCount; i++)
+            if (_memoryBanks[i] != bank) _memoryBanks[i]->releaseReadLatch();
+
         uint8_t value;
         const bool implemented = bank->read(_dtr0, value);
         // DTR0 is incremented below 0xFF, also for locations that are not implemented
@@ -584,7 +602,11 @@ namespace Dali
     void Slave::memoryBankKey(const MemoryBanks::Base &bank, char *key, size_t size) const
     {
         // e.g. "g0mb1": logical unit 0, memory bank 1 (max. 15 characters for NVS)
-        snprintf(key, size, "g%umb%u", (unsigned)_bank0.index(), (unsigned)bank.number());
+        // banks common for all logical units (e.g. 202): "mb202"
+        if (bank.shared())
+            snprintf(key, size, "mb%u", (unsigned)bank.number());
+        else
+            snprintf(key, size, "g%umb%u", (unsigned)_bank0.index(), (unsigned)bank.number());
     }
 
     void Slave::loadMemoryBanks()
@@ -598,7 +620,10 @@ namespace Dali
             memoryBankKey(bank, key, sizeof(key));
             // missing or invalid data: the bank keeps its factory values
             if (_storage->load(key, bank.persistentVersion(), bank.persistentData(), bank.persistentSize()))
+            {
+                bank.persistentLoaded();
                 DALI_LOGI("Slave<%p>: memory bank %u loaded", (void *)this, (unsigned)bank.number());
+            }
             bank.clearDirty();
         }
     }

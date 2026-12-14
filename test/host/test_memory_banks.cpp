@@ -135,11 +135,55 @@ TEST_F(MemoryBanksTest, Bank1FactoryValuesAndLock)
 {
     addGear();
     select(1, 0x00);
-    EXPECT_EQ(read(), Answer::of(0x10));
+    EXPECT_EQ(read(), Answer::of(0x77));
     EXPECT_EQ(read(), Answer::none());   // indicator byte not implemented
     EXPECT_EQ(read(), Answer::of(0xFF)); // locked after power on
     for (int i = 0x03; i <= 0x10; i++) EXPECT_EQ(read(), Answer::of(0xFF));
-    EXPECT_EQ(read(), Answer::none()); // 0x11 above last location
+    EXPECT_EQ(read(), Answer::of(0x00)); // content format ID 0x0003
+    EXPECT_EQ(read(), Answer::of(0x03));
+    for (int i = 0x13; i <= 0x77; i++) EXPECT_EQ(read(), Answer::of(0xFF));
+    EXPECT_EQ(read(), Answer::none()); // 0x78 above last location
+}
+
+TEST_F(MemoryBanksTest, Bank1LuminaireInfo)
+{
+    MemoryBanks::Bank1 bank;
+    EXPECT_EQ(bank.contentFormatId(), 0x0003);
+    EXPECT_EQ(bank.nominalLightOutput(), MemoryBanks::Bank1::UNKNOWN_24);
+    EXPECT_FALSE(bank.dirty());
+
+    bank.setLuminaireGtin(0x0123456789ABULL);
+    bank.setLuminaireId(0x1122334455667788ULL);
+    bank.setDateOfManufacture(26, 50);
+    bank.setNominalInputPower(0x1234);
+    bank.setPowerAtMinimumDimLevel(3);
+    bank.setNominalMainsVoltage(220, 240);
+    bank.setNominalLightOutput(0x0A0B0C);
+    bank.setCri(90);
+    EXPECT_TRUE(bank.dirty());
+    EXPECT_TRUE(bank.locked()); // setters ignore the lock byte
+
+    EXPECT_EQ(bank.luminaireGtin(), 0x0123456789ABULL);
+    EXPECT_EQ(bank.luminaireId(), 0x1122334455667788ULL);
+    EXPECT_EQ(bank.yearOfManufacture(), 26);
+    EXPECT_EQ(bank.weekOfManufacture(), 50);
+    EXPECT_EQ(bank.nominalInputPower(), 0x1234);
+    EXPECT_EQ(bank.powerAtMinimumDimLevel(), 3);
+    EXPECT_EQ(bank.nominalMinimumMainsVoltage(), 220);
+    EXPECT_EQ(bank.nominalMaximumMainsVoltage(), 240);
+    EXPECT_EQ(bank.nominalLightOutput(), 0x0A0B0Cu);
+    EXPECT_EQ(bank.cri(), 90);
+
+    const uint8_t expected[][2] = {{0x03, 0x01}, {0x08, 0xAB}, {0x09, 0x11}, {0x10, 0x88}, {0x13, 26},
+                                   {0x14, 50},   {0x15, 0x12}, {0x16, 0x34}, {0x17, 0x00}, {0x18, 3},
+                                   {0x19, 0x00}, {0x1A, 220},  {0x1B, 0x00}, {0x1C, 240},  {0x1D, 0x0A},
+                                   {0x1E, 0x0B}, {0x1F, 0x0C}, {0x20, 90}};
+    for (const auto &e : expected)
+    {
+        uint8_t value = 0;
+        EXPECT_TRUE(bank.read(e[0], value));
+        EXPECT_EQ(value, e[1]) << "location " << int(e[0]);
+    }
 }
 
 TEST_F(MemoryBanksTest, WriteWithoutEnableIsDiscarded)

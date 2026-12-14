@@ -11,6 +11,8 @@ idf_component_register(
         "src/Dali/MemoryBanks/Base.cpp"
         "src/Dali/MemoryBanks/Bank0.cpp"
         "src/Dali/MemoryBanks/Bank1.cpp"
+        "src/Dali/MemoryBanks/Bank202.cpp"
+        "src/Dali/DeviceTypes/Dt51Energy.cpp"
         "src/Dali/Storage/Base.cpp"
         "src/Dali/Storage/Nvs.cpp"
         "src/Dali/Outputs/Gpio.cpp"
