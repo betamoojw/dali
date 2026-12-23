@@ -7,7 +7,7 @@ namespace Dali
     namespace Storage
     {
         /**
-         * Non-volatile storage for slaves (memory banks, later also the NVM variables of IEC 62386-102 Table 16).
+         * Non-volatile storage for slaves (NVM variables of IEC 62386-102 Table 16 and memory banks).
          * One object per device, created by the application and passed to all slaves (Slave::storage()).
          *
          * Platform implementations only store raw blobs under a key (readRaw/writeRaw).

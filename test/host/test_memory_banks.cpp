@@ -8,7 +8,6 @@ using namespace Dali;
 class MemoryBanksTest : public DaliBus
 {
   protected:
-    BusUnitInfo unit;
     Storage::Ram storage;
     std::deque<std::unique_ptr<MemoryBanks::Bank1>> banks;
 
@@ -27,8 +26,7 @@ class MemoryBanksTest : public DaliBus
     /** Slave with bank 0 and 1, storage and bus unit index. */
     Slave &addGear(uint8_t index = 0, bool withBank1 = true)
     {
-        return addSlaveWith([this, index, withBank1](Slave &slave) {
-            slave.busUnit(unit, index);
+        return addSlaveWith(index, [this, withBank1](Slave &slave) {
             slave.storage(storage);
             if (withBank1)
             {
@@ -72,12 +70,20 @@ TEST_F(MemoryBanksTest, Bank0WithoutFurtherBanks)
     EXPECT_EQ(read(), Answer::of(0));
 }
 
-TEST_F(MemoryBanksTest, Bank0WithoutBusUnitInfo)
+TEST(MemoryBanks, Bank0WithDefaultBusUnitInfo)
 {
-    addSlave();
-    select(0, 0x19);
-    EXPECT_EQ(read(), Answer::of(1)); // one control gear unit
-    EXPECT_EQ(read(), Answer::of(0)); // index
+    DataLinkLayer::Loop dll;
+    BusUnitInfo unit;
+    Slave slave(dll, unit, 0);
+    slave.init();
+    MemoryBanks::Base &bank0 = *slave.memoryBank(0);
+    uint8_t value = 0;
+    EXPECT_TRUE(bank0.read(0x03, value));
+    EXPECT_EQ(value, 0); // GTIN 0
+    EXPECT_TRUE(bank0.read(0x19, value));
+    EXPECT_EQ(value, 1); // one control gear unit
+    EXPECT_TRUE(bank0.read(0x1A, value));
+    EXPECT_EQ(value, 0); // index
 }
 
 TEST_F(MemoryBanksTest, Bank0Content)
@@ -410,8 +416,7 @@ static uint8_t readAfterPowerCycle(Storage::Base &storage, uint8_t index, uint8_
     DataLinkLayer::Loop dll;
     MemoryBanks::Bank1 bank;
     BusUnitInfo unit;
-    Slave slave(dll);
-    slave.busUnit(unit, index);
+    Slave slave(dll, unit, index);
     slave.storage(storage);
     slave.addMemoryBank(bank);
     slave.init();
@@ -460,7 +465,7 @@ TEST_F(MemoryBanksTest, MasterHelpers)
 TEST_F(MemoryBanksTest, AddMemoryBank)
 {
     DataLinkLayer::Loop otherDll;
-    Slave slave(otherDll);
+    Slave slave(otherDll, unit, 0);
     MemoryBanks::Bank1 a, b;
     EXPECT_TRUE(slave.addMemoryBank(a));
     EXPECT_FALSE(slave.addMemoryBank(b)); // number exists

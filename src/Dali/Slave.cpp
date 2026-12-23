@@ -27,7 +27,8 @@ namespace Dali
     static constexpr unsigned long REPEAT_TIMEOUT_US = 100000;              // send twice within 100 ms
     static constexpr unsigned long INITIALISATION_TIMEOUT_US = 900000000UL; // initialisation state ends after 15 min
 
-    Slave::Slave(DataLinkLayer::Base &dll) : _dll(dll)
+    Slave::Slave(DataLinkLayer::Base &dll, const BusUnitInfo &busUnit, uint8_t index)
+        : _dll(dll), _bank0(busUnit, index)
     {
     }
 
@@ -74,15 +75,18 @@ namespace Dali
 
     void Slave::init()
     {
-        generateLongAddress();
-        DALI_LOGI("Slave<%p>: long address 0x%06lX", (void *)this, (unsigned long)_longAddress);
+        // NVM variables first: the power on level below and the device types depend on them
+        if (!loadNvmVariables()) generateLongAddress(); // no stored data (factory state)
+        _nvmVariablesDirty = false;                      // loaded or generated values need no save
+        DALI_LOGI("Slave<%u>: long address 0x%06lX, short address %u", (unsigned)index(), (unsigned long)_longAddress,
+                  (unsigned)_shortAddress);
 
         // power on: go to power on level, device types initialise their outputs with it
         _actualLevel = limitLevel(_powerOnLevel);
         for (uint8_t i = 0; i < _deviceTypeCount; i++)
         {
             _deviceTypes[i]->init(*this);
-            DALI_LOGI("Slave<%p>: device type %u", (void *)this, (unsigned)_deviceTypes[i]->type());
+            DALI_LOGI("Slave<%u>: device type %u", (unsigned)index(), (unsigned)_deviceTypes[i]->type());
         }
 
         // memory banks: number of the last bank in bank 0, power on values, content from the storage
@@ -101,11 +105,46 @@ namespace Dali
     void Slave::generateLongAddress()
     {
         // 0xFFFFFF is MASK and must not be used as random address
+        uint32_t address;
         do
         {
-            _longAddress = daliRandom32() & 0xFFFFFF;
-        } while (_longAddress == DALI_LONG_ADDRESS_NONE);
+            address = daliRandom32() & 0xFFFFFF;
+        } while (address == DALI_LONG_ADDRESS_NONE);
+        longAddress(address);
     }
+
+    void Slave::shortAddress(uint8_t address)
+    {
+        if (address == _shortAddress) return;
+        _shortAddress = address;
+        nvmVariableChanged();
+    }
+
+    void Slave::longAddress(uint32_t address)
+    {
+        address &= 0xFFFFFF;
+        if (address == _longAddress) return;
+        _longAddress = address;
+        nvmVariableChanged();
+    }
+
+    void Slave::groups(uint16_t groups)
+    {
+        if (groups == _groups) return;
+        _groups = groups;
+        nvmVariableChanged();
+    }
+
+    void Slave::nvmByte(uint8_t &variable, uint8_t value)
+    {
+        if (value == variable) return;
+        variable = value;
+        nvmVariableChanged();
+    }
+
+    void Slave::powerOnLevel(uint8_t level) { nvmByte(_powerOnLevel, level); }
+    void Slave::minLevel(uint8_t level) { nvmByte(_minLevel, level); }
+    void Slave::maxLevel(uint8_t level) { nvmByte(_maxLevel, level); }
 
     void Slave::process()
     {
@@ -113,7 +152,7 @@ namespace Dali
             (micros() - _initialisationStart) > INITIALISATION_TIMEOUT_US)
         {
             _initialisationState = InitialisationState::Disabled;
-            DALI_LOGI("Slave<%p>: initialisation state ended (timeout)", (void *)this);
+            DALI_LOGI("Slave<%u>: initialisation state ended (timeout)", (unsigned)index());
         }
 
         for (uint8_t i = 0; i < _deviceTypeCount; i++)
@@ -135,10 +174,10 @@ namespace Dali
             }
         }
 
-        // Deferred save of changed memory banks (IEC 62386-102 9.17): after DALI_NVM_SAVE_DELAY_US without
-        // further changes and only while the bus is idle (writing the flash can stall the CPU, e.g. on the RP2040).
+        // Deferred save of changed NVM variables and memory banks (IEC 62386-102 9.17): after DALI_NVM_SAVE_DELAY_US
+        // without further changes and only while the bus is idle (writing the flash can stall the CPU, e.g. on the RP2040).
         if (_nvmPending && (micros() - _nvmChangeTime) >= DALI_NVM_SAVE_DELAY_US && !_dll.busy())
-            saveMemoryBanks();
+            saveNonVolatile();
     }
 
     void Slave::receivedFrame(Frame frame)
@@ -146,8 +185,8 @@ namespace Dali
         // Errors (incl. collisions) of frames sent on this bus are not processed.
         if (frame.flags & DALI_FRAME_ERROR)
         {
-            DALI_LOGD("Slave<%p>: dropped frame 0x%08lX (size: %u, flags: 0x%02X)",
-                      (void *)this,
+            DALI_LOGD("Slave<%u>: dropped frame 0x%08lX (size: %u, flags: 0x%02X)",
+                      (unsigned)index(),
                       (unsigned long)frame.data,
                       (unsigned)frame.size,
                       (unsigned)frame.flags);
@@ -173,16 +212,16 @@ namespace Dali
         // Frames to other control gear are not accepted (IEC 62386-102 9.7.1) and keep ENABLE DEVICE TYPE.
         if (!isAddressed(frame))
         {
-            DALI_LOGD("Slave<%p>: ignored frame 0x%08lX (size: %u, flags: 0x%02X)",
-                      (void *)this,
+            DALI_LOGD("Slave<%u>: ignored frame 0x%08lX (size: %u, flags: 0x%02X)",
+                      (unsigned)index(),
                       (unsigned long)frame.data,
                       (unsigned)frame.size,
                       (unsigned)frame.flags);
             return;
         }
 
-        DALI_LOGI("Slave<%p>: Frame 0x%08lX (size: %u, flags: 0x%02X, ts: %lu)",
-               (void *)this,
+        DALI_LOGI("Slave<%u>: Frame 0x%08lX (size: %u, flags: 0x%02X, ts: %lu)",
+               (unsigned)index(),
                (unsigned long)frame.data,
                (unsigned)frame.size,
                (unsigned)frame.flags,
@@ -283,7 +322,7 @@ namespace Dali
             // DISABLED -> ENABLED, WITHDRAWN stays WITHDRAWN; the 15 min timer restarts (9.14.2)
             if (_initialisationState == InitialisationState::Disabled) _initialisationState = InitialisationState::Enabled;
             _initialisationStart = micros();
-            DALI_LOGI("Slave<%p>: initialisation state enabled", (void *)this);
+            DALI_LOGI("Slave<%u>: initialisation state enabled", (unsigned)index());
             return;
         }
 
@@ -300,7 +339,7 @@ namespace Dali
                 // send twice
                 if (!confirmRepeated(frame, DEVICE_TYPE_NONE)) return;
                 generateLongAddress();
-                DALI_LOGI("Slave<%p>: new long address 0x%06lX", (void *)this, (unsigned long)_longAddress);
+                DALI_LOGI("Slave<%u>: new long address 0x%06lX", (unsigned)index(), (unsigned long)_longAddress);
                 break;
 
             case SPECIAL_COMPARE:
@@ -391,9 +430,13 @@ namespace Dali
 
             case DEVICE_RESET:
                 for (uint8_t i = 0; i < _deviceTypeCount; i++) _deviceTypes[i]->reset(*this);
-                _minLevel = _physicalMinLevel;
-                _maxLevel = 254;
-                _powerOnLevel = 254;
+                minLevel(_physicalMinLevel);
+                maxLevel(254);
+                powerOnLevel(254);
+                nvmByte(_systemFailureLevel, 254);
+                nvmByte(_fadeTime, 0);
+                nvmByte(_fadeRate, 7);
+                nvmByte(_extendedFadeTime, 0);
                 groups(0);
                 longAddress(DALI_LONG_ADDRESS_NONE);
                 setLevel(254);
@@ -415,7 +458,7 @@ namespace Dali
                 uint8_t level = _dtr0;
                 if (level < _minLevel) level = _minLevel;
                 if (level > 254) level = 254;
-                _maxLevel = level;
+                maxLevel(level);
                 if (_actualLevel > _maxLevel) setLevel(_maxLevel);
                 break;
             }
@@ -424,12 +467,25 @@ namespace Dali
                 uint8_t level = _dtr0;
                 if (level < _physicalMinLevel) level = _physicalMinLevel;
                 if (level > _maxLevel) level = _maxLevel;
-                _minLevel = level;
+                minLevel(level);
                 if (_actualLevel != 0 && _actualLevel < _minLevel) setLevel(_minLevel);
                 break;
             }
             case DTR_AS_POWER_ON:
-                _powerOnLevel = _dtr0;
+                powerOnLevel(_dtr0);
+                break;
+            case DTR_AS_FAIL:
+                nvmByte(_systemFailureLevel, _dtr0); // 255 (MASK): no change of the level on a bus failure
+                break;
+            case DTR_AS_FADE_TIME:
+                nvmByte(_fadeTime, _dtr0 > 15 ? 15 : _dtr0);
+                break;
+            case DTR_AS_FADE_RATE:
+                nvmByte(_fadeRate, _dtr0 > 15 ? 15 : (_dtr0 == 0 ? 1 : _dtr0));
+                break;
+            case DTR_AS_EXT_FADE_TIME:
+                // multiplier 0-4 (bits 6-4), base 0-15 (bits 3-0); other values: 0 (9.5.4)
+                nvmByte(_extendedFadeTime, _dtr0 > 0x4F ? 0 : _dtr0);
                 break;
             case DTR_AS_SHORT:
                 if (_dtr0 == 0xFF)
@@ -494,6 +550,15 @@ namespace Dali
             case QUERY_POWER_ON_LEVEL:
                 answer(_powerOnLevel);
                 break;
+            case QUERY_FAIL_LEVEL:
+                answer(_systemFailureLevel);
+                break;
+            case QUERY_FADE_SPEEDS:
+                answer((uint8_t)((_fadeTime << 4) | _fadeRate));
+                break;
+            case QUERY_EXT_FADE_TIME:
+                answer(_extendedFadeTime);
+                break;
             case QUERY_GROUPS_0_7:
                 answer(_groups & 0xFF);
                 break;
@@ -511,7 +576,7 @@ namespace Dali
                 break;
 
             default:
-                // TODO: fading (UP, DOWN, fade time/rate), scenes, GO TO LAST, IDENTIFY, failure states
+                // TODO: fading (UP, DOWN, using fade time/rate), scenes, GO TO LAST, IDENTIFY, failure states
                 break;
         }
     }
@@ -582,7 +647,7 @@ namespace Dali
             if (bank.reset())
             {
                 checkMemoryBankDirty(bank);
-                DALI_LOGI("Slave<%p>: memory bank %u reset", (void *)this, (unsigned)bank.number());
+                DALI_LOGI("Slave<%u>: memory bank %u reset", (unsigned)index(), (unsigned)bank.number());
             }
         }
     }
@@ -622,16 +687,113 @@ namespace Dali
             if (_storage->load(key, bank.persistentVersion(), bank.persistentData(), bank.persistentSize()))
             {
                 bank.persistentLoaded();
-                DALI_LOGI("Slave<%p>: memory bank %u loaded", (void *)this, (unsigned)bank.number());
+                DALI_LOGI("Slave<%u>: memory bank %u loaded", (unsigned)index(), (unsigned)bank.number());
             }
             bank.clearDirty();
         }
     }
 
-    void Slave::saveMemoryBanks()
+    void Slave::nvmVariableChanged()
+    {
+        if (!_storage) return; // nothing to save to
+        _nvmVariablesDirty = true;
+        _nvmPending = true;
+        _nvmChangeTime = micros();
+    }
+
+    void Slave::nvmKey(char *key, size_t size) const
+    {
+        // e.g. "g0nvm": NVM variables of logical unit 0
+        snprintf(key, size, "g%unvm", (unsigned)_bank0.index());
+    }
+
+    bool Slave::loadNvmVariables()
+    {
+        if (!_storage) return false;
+        char key[Storage::Base::KEY_MAX_LENGTH + 1];
+        nvmKey(key, sizeof(key));
+        // defaults for the variables that version 1 did not have
+        uint8_t data[NVM_SIZE] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 254, 0, 7, 0};
+        if (!_storage->load(key, NVM_VERSION, data, NVM_SIZE) && !_storage->load(key, 1, data, NVM_SIZE_V1))
+            return false;
+
+        uint8_t shortAddress = data[0];
+        uint32_t longAddress = ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | data[3];
+        uint16_t groups = (uint16_t)((data[4] << 8) | data[5]);
+        uint8_t powerOnLevel = data[6];
+        uint8_t minLevel = data[7];
+        uint8_t maxLevel = data[8];
+        uint8_t fadeTime = data[10];
+        uint8_t fadeRate = data[11];
+        uint8_t extendedFadeTime = data[12];
+
+        // CRC is fine, but the values must still make sense (e.g. other physical min level after a firmware update)
+        bool valid = (shortAddress <= 63 || shortAddress == DALI_SHORT_ADDRESS_NONE) && minLevel >= _physicalMinLevel &&
+                     minLevel <= maxLevel && maxLevel <= 254 && fadeTime <= 15 && fadeRate >= 1 && fadeRate <= 15 &&
+                     extendedFadeTime <= 0x4F;
+        if (!valid)
+        {
+            DALI_LOGE("Slave<%u>: NVM variables invalid, using defaults", (unsigned)index());
+            return false;
+        }
+
+        _shortAddress = shortAddress;
+        _longAddress = longAddress;
+        _groups = groups;
+        _powerOnLevel = powerOnLevel;
+        _minLevel = minLevel;
+        _maxLevel = maxLevel;
+        _systemFailureLevel = data[9];
+        _fadeTime = fadeTime;
+        _fadeRate = fadeRate;
+        _extendedFadeTime = extendedFadeTime;
+        DALI_LOGI("Slave<%u>: NVM variables loaded", (unsigned)index());
+        return true;
+    }
+
+    bool Slave::saveNvmVariables()
+    {
+        char key[Storage::Base::KEY_MAX_LENGTH + 1];
+        nvmKey(key, sizeof(key));
+        const uint8_t data[NVM_SIZE] = {
+            _shortAddress,
+            (uint8_t)(_longAddress >> 16),
+            (uint8_t)(_longAddress >> 8),
+            (uint8_t)_longAddress,
+            (uint8_t)(_groups >> 8),
+            (uint8_t)_groups,
+            _powerOnLevel,
+            _minLevel,
+            _maxLevel,
+            _systemFailureLevel,
+            _fadeTime,
+            _fadeRate,
+            _extendedFadeTime,
+        };
+        return _storage->save(key, NVM_VERSION, data, sizeof(data));
+    }
+
+    void Slave::saveNonVolatile()
     {
         _nvmPending = false;
         if (!_storage) return;
+
+        if (_nvmVariablesDirty)
+        {
+            if (saveNvmVariables())
+            {
+                _nvmVariablesDirty = false;
+                DALI_LOGI("Slave<%u>: NVM variables saved", (unsigned)index());
+            }
+            else
+            {
+                // try again later
+                _nvmPending = true;
+                _nvmChangeTime = micros();
+                DALI_LOGE("Slave<%u>: saving NVM variables failed", (unsigned)index());
+            }
+        }
+
         char key[Storage::Base::KEY_MAX_LENGTH + 1];
         for (uint8_t i = 0; i < _memoryBankCount; i++)
         {
@@ -641,21 +803,21 @@ namespace Dali
             if (_storage->save(key, bank.persistentVersion(), bank.persistentData(), bank.persistentSize()))
             {
                 bank.clearDirty();
-                DALI_LOGI("Slave<%p>: memory bank %u saved", (void *)this, (unsigned)bank.number());
+                DALI_LOGI("Slave<%u>: memory bank %u saved", (unsigned)index(), (unsigned)bank.number());
             }
             else
             {
                 // try again later
                 _nvmPending = true;
                 _nvmChangeTime = micros();
-                DALI_LOGE("Slave<%p>: saving memory bank %u failed", (void *)this, (unsigned)bank.number());
+                DALI_LOGE("Slave<%u>: saving memory bank %u failed", (unsigned)index(), (unsigned)bank.number());
             }
         }
     }
 
     void Slave::flush()
     {
-        if (_nvmPending) saveMemoryBanks();
+        if (_nvmPending) saveNonVolatile();
     }
 
     bool Slave::confirmRepeated(const Frame &frame, uint8_t deviceType)
@@ -697,7 +859,7 @@ namespace Dali
 
         const uint8_t oldLevel = _actualLevel;
         _actualLevel = level;
-        DALI_LOGI("Slave<%p>: level %u -> %u", (void *)this, (unsigned)oldLevel, (unsigned)level);
+        DALI_LOGI("Slave<%u>: level %u -> %u", (unsigned)index(), (unsigned)oldLevel, (unsigned)level);
 
         for (uint8_t i = 0; i < _deviceTypeCount; i++)
             _deviceTypes[i]->levelChanged(*this, oldLevel, level);

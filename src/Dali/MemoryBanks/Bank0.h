@@ -13,10 +13,8 @@ namespace Dali
          */
         class Bank0 : public Base
         {
-            static const BusUnitInfo DEFAULT_INFO;
-
-            const BusUnitInfo *_info = &DEFAULT_INFO;
-            uint8_t _index = 0;
+            const BusUnitInfo &_info;
+            const uint8_t _index;
             uint8_t _lastBank = 0;
 
           protected:
@@ -29,14 +27,10 @@ namespace Dali
             /** IEC 62386-102 version, also the answer to QUERY VERSION NUMBER. */
             static constexpr uint8_t VERSION_102 = 0x08; // 2.0
 
-            Bank0() : Base(0, 0x7F) {}
+            /** info must outlive the bank. index: index of the slave in the bus unit (location 0x1A). */
+            Bank0(const BusUnitInfo &info, uint8_t index) : Base(0, 0x7F), _info(info), _index(index) {}
 
-            void busUnit(const BusUnitInfo &info, uint8_t index)
-            {
-                _info = &info;
-                _index = index;
-            }
-            const BusUnitInfo &busUnit() const { return *_info; }
+            const BusUnitInfo &busUnit() const { return _info; }
             uint8_t index() const { return _index; }
 
             /** Number of the last accessible memory bank (location 0x02), set by the slave. */

@@ -62,6 +62,12 @@ namespace Dali
         uint8_t _physicalMinLevel = 1;
         uint8_t _minLevel = 1;
         uint8_t _maxLevel = 254;
+        uint8_t _systemFailureLevel = 254;
+        /** Fade time 0-15 and fade rate 1-15 (IEC 62386-102 9.5). Only stored and queried, there is no fading yet. */
+        uint8_t _fadeTime = 0;
+        uint8_t _fadeRate = 7;
+        /** Extended fade time: multiplier (0-4) in bits 6-4, base (0-15) in bits 3-0, as in DTR0 (9.5.4). */
+        uint8_t _extendedFadeTime = 0;
 
         uint8_t _dtr0 = 0;
         uint8_t _dtr1 = 0;
@@ -90,9 +96,11 @@ namespace Dali
         bool _writeEnabled = false;
 
         Storage::Base *_storage = nullptr;
-        /** A memory bank has unsaved changes since _nvmChangeTime. */
+        /** A memory bank or an NVM variable has unsaved changes since _nvmChangeTime. */
         bool _nvmPending = false;
         unsigned long _nvmChangeTime = 0;
+        /** An NVM variable (short/long address, groups, levels) changed since the last save. */
+        bool _nvmVariablesDirty = false;
 
         void receivedFrame(Frame frame);
         /** Checks the address byte of a forward frame. true: frame is for this slave, false: ignore it. */
@@ -122,11 +130,34 @@ namespace Dali
         void checkMemoryBankDirty(MemoryBanks::Base &bank);
         void memoryBankKey(const MemoryBanks::Base &bank, char *key, size_t size) const;
         void loadMemoryBanks();
-        void saveMemoryBanks();
+        /** Saves the changed NVM variables and memory banks. */
+        void saveNonVolatile();
 
-        void shortAddress(uint8_t address) { _shortAddress = address; }
-        void longAddress(uint32_t address) { _longAddress = address & 0xFFFFFF; }
-        void groups(uint16_t groups) { _groups = groups; }
+        /**
+         * NVM variables of IEC 62386-102 Table 16 that are implemented so far, stored as one record "g<index>nvm".
+         * Layout (version NVM_VERSION): short address, long address (3 bytes, MSB first), groups (2 bytes, MSB first),
+         * power on level, min level, max level, system failure level, fade time, fade rate, extended fade time.
+         * Increment NVM_VERSION when the layout changes. Version 1 (the first 9 bytes) is still loaded.
+         */
+        static constexpr uint8_t NVM_VERSION = 2;
+        static constexpr size_t NVM_SIZE = 13;
+        static constexpr size_t NVM_SIZE_V1 = 9;
+        void nvmKey(char *key, size_t size) const;
+        /** true if a valid record was loaded. Missing or invalid data: the variables keep their default values. */
+        bool loadNvmVariables();
+        bool saveNvmVariables();
+        /** Remembers a change of an NVM variable for the deferred save. */
+        void nvmVariableChanged();
+
+        // Setters of the NVM variables: mark the record dirty if the value changes
+        void shortAddress(uint8_t address);
+        void longAddress(uint32_t address);
+        void groups(uint16_t groups);
+        void powerOnLevel(uint8_t level);
+        void minLevel(uint8_t level);
+        void maxLevel(uint8_t level);
+        /** Sets one byte NVM variable, marks the record dirty if the value changes. */
+        void nvmByte(uint8_t &variable, uint8_t value);
         void generateLongAddress();
 
       public:
@@ -137,17 +168,22 @@ namespace Dali
         /** No device type enabled. */
         static constexpr uint8_t DEVICE_TYPE_NONE = 0xFF;
 
-        explicit Slave(DataLinkLayer::Base &dll);
+        /**
+         * dll: data link layer, not owned; pass the same instance to all slaves of a bus.
+         * busUnit: bus unit (physical device) this slave belongs to, shown in memory bank 0 (IEC 62386-102 9.10.7),
+         * shared by all slaves of the device and must outlive them.
+         * index: index of this slave in the bus unit (0 to busUnit.controlGearUnits - 1), shown in memory bank 0
+         * (location 0x1A), also used for the storage keys and the log messages. Must be unique per bus unit.
+         */
+        Slave(DataLinkLayer::Base &dll, const BusUnitInfo &busUnit, uint8_t index);
 
         /** Attaches a device type. Call before init(). false if DALI_MAX_DEVICE_TYPES is reached or the type exists. */
         bool addDeviceType(DeviceTypes::Base &deviceType);
 
-        /**
-         * Bus unit (physical device) this slave belongs to, shown in memory bank 0 (IEC 62386-102 9.10.7).
-         * index: index of this slave in the bus unit (0 to info.controlGearUnits - 1), also used for the storage keys.
-         * Call before init(). info must outlive the slave.
-         */
-        void busUnit(const BusUnitInfo &info, uint8_t index) { _bank0.busUnit(info, index); }
+        /** Bus unit (physical device) this slave belongs to. */
+        const BusUnitInfo &busUnit() const { return _bank0.busUnit(); }
+        /** Index of this slave in the bus unit. */
+        uint8_t index() const { return _bank0.index(); }
 
         /**
          * Attaches a memory bank (number 1-255). Call before init() (or from DeviceTypes::Base::init()).
@@ -158,12 +194,19 @@ namespace Dali
         /** Memory bank with this number (0 = built-in bank 0), nullptr if not implemented. */
         MemoryBanks::Base *memoryBank(uint8_t number);
 
-        /** Non-volatile storage for memory banks. Optional, call before init(). One storage can be used by all slaves. */
+        /**
+         * Non-volatile storage for the NVM variables (short/long address, groups, levels) and memory banks.
+         * Optional, call before init(). One storage can be used by all slaves; they need different indexes.
+         */
         void storage(Storage::Base &storage) { _storage = &storage; }
         /** Saves unsaved changes now, e.g. before a planned restart. */
         void flush();
 
-        /** Registers the slave with the DataLinkLayer, generates a new random long address and sets the power on level. Call once after dll.init(). */
+        /**
+         * Registers the slave with the DataLinkLayer, loads the NVM variables and memory banks from the storage
+         * and sets the power on level. Without stored data a new random long address is generated.
+         * Call once after dll.init().
+         */
         void init();
         /** Slave specific processing: ends the initialisation state after 15 min, calls process() of the outputs of all device types. dll.process() must be called separately (once per bus). */
         void process();
@@ -178,8 +221,13 @@ namespace Dali
         uint32_t searchAddress() const { return _searchAddress; }
 
         uint8_t actualLevel() const { return _actualLevel; }
+        uint8_t powerOnLevel() const { return _powerOnLevel; }
         uint8_t minLevel() const { return _minLevel; }
         uint8_t maxLevel() const { return _maxLevel; }
+        uint8_t systemFailureLevel() const { return _systemFailureLevel; }
+        uint8_t fadeTime() const { return _fadeTime; }
+        uint8_t fadeRate() const { return _fadeRate; }
+        uint8_t extendedFadeTime() const { return _extendedFadeTime; }
 
         uint8_t dtr0() const { return _dtr0; }
         uint8_t dtr1() const { return _dtr1; }

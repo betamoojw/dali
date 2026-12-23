@@ -1,5 +1,8 @@
 #include "Dali/Receiver/Base.h"
 #include "Dali/DataLinkLayer/Hardware.h"
+#if defined(DALI_ARCH_ESP32) && !defined(ARDUINO)
+#include "driver/gpio.h"
+#endif
 
 namespace Dali
 {
@@ -55,10 +58,15 @@ namespace Dali
             return _lastTime;
         }
 
-        // TODO
-        bool Base::connected()
+        bool Base::lineActive()
         {
-            return true;
+#if defined(ARDUINO)
+            return digitalRead(_pin) == HIGH;
+#elif defined(DALI_ARCH_ESP32)
+            return gpio_get_level((gpio_num_t)_pin) == 1;
+#else
+            return false;
+#endif
         }
     } // namespace Receiver
 } // namespace Dali

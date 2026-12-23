@@ -31,6 +31,8 @@ namespace Dali
             void deliver(const Frame &frame);
 
           public:
+            /** No hardware: the bus is always present. */
+            Loop() { setBusState(true); }
             bool transmitFrame(Frame frame) override;
             /** Delivers all queued frames (including the answers they cause). */
             void process() override;

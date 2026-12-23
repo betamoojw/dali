@@ -16,6 +16,8 @@ namespace Dali
         class Base
         {
             std::vector<std::function<void(Frame)>> _callbackMonitors;
+            std::function<void(bool)> _callbackBusStateChanged;
+            bool _busState = false;
 
           protected:
             /** Passes a frame to all registered monitors. */
@@ -23,6 +25,14 @@ namespace Dali
             {
                 for (std::function<void(Frame)> &callback : _callbackMonitors)
                     callback(frame);
+            }
+
+            /** Stores the debounced bus state and calls the bus state callback if it changed. */
+            void setBusState(bool state)
+            {
+                if (_busState == state) return;
+                _busState = state;
+                if (_callbackBusStateChanged) _callbackBusStateChanged(state);
             }
 
           public:
@@ -39,6 +49,18 @@ namespace Dali
             void registerMonitor(std::function<void(Frame)> callback)
             {
                 _callbackMonitors.push_back(callback);
+            }
+
+            /** true if the bus voltage is present (debounced). */
+            bool busState() const { return _busState; }
+
+            /**
+             * Sets the callback for the event bus state changed (only one, a new one replaces the old one).
+             * It receives the new state: true = bus voltage present. Called from process().
+             */
+            void onBusStateChanged(std::function<void(bool)> callback)
+            {
+                _callbackBusStateChanged = callback;
             }
         };
     } // namespace DataLinkLayer

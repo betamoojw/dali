@@ -29,7 +29,8 @@ namespace Dali
             unsigned long lastReceiving();
             virtual void process();
             uint pin() { return _pin; };
-            virtual bool connected();
+            /** Current level of the RX pin: true = bus active (low) or no bus voltage. */
+            virtual bool lineActive();
         };
     } // namespace Receiver
 

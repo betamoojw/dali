@@ -17,12 +17,10 @@ class Energy : public DaliBus
 
     Slave &addEnergySlave(DeviceTypes::Dt51Energy &energy, uint8_t index = 0)
     {
-        return addSlaveWith([&, index](Slave &slave) {
+        unit.controlGearUnits = 2;
+        return addSlaveWith(index, [&](Slave &slave) {
             slave.storage(storage);
             slave.addDeviceType(energy);
-            BusUnitInfo *info = new BusUnitInfo(); // leaks in tests only
-            info->controlGearUnits = 2;
-            slave.busUnit(*info, index);
         });
     }
 
@@ -256,7 +254,7 @@ TEST_F(Energy, EnergySavedAndRestored)
     // power cycle
     DataLinkLayer::Loop otherDll;
     DeviceTypes::Dt51Energy restored(-3, 0);
-    Slave other(otherDll);
+    Slave other(otherDll, unit, 0);
     other.storage(storage);
     other.addDeviceType(restored);
     other.init();

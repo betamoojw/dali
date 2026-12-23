@@ -114,7 +114,34 @@ namespace DataLinkLayer
         processReceive();
         processTransmit();
         _txTransmitter->process();
+        processBusState();
     };
+
+    void Hardware::processBusState()
+    {
+        // RX pin high = bus active (low). Without bus voltage the bus stays active permanently.
+        const bool state = !_rxReceiver->lineActive();
+
+        if (state != _busStateToSet)
+        {
+            // level changed (also every edge of a frame): restart debouncing
+            _busStateToSet = state;
+            _busStateChanged = micros();
+            _busStateDebouncing = true;
+        }
+        else if (_busStateDebouncing && micros() - _busStateChanged > DALI_BUS_STATE_DEBOUNCE_MS * 1000UL)
+        {
+            _busStateDebouncing = false;
+            if (busState() != _busStateToSet)
+            {
+                if (_busStateToSet)
+                    DALI_LOGI("Rx<%u>: bus voltage present", _rxReceiver->pin());
+                else
+                    DALI_LOGW("Rx<%u>: bus voltage missing", _rxReceiver->pin());
+                setBusState(_busStateToSet);
+            }
+        }
+    }
 
     void Hardware::processReceive()
     {
@@ -201,7 +228,7 @@ namespace DataLinkLayer
 
     bool Hardware::connected()
     {
-        return _rxReceiver->connected();
+        return busState();
     }
 } // namespace DataLinkLayer
 }; // namespace Dali

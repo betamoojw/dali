@@ -44,6 +44,7 @@ add_executable(dali_host_test
     test_memory_banks.cpp
     test_answers.cpp
     test_energy.cpp
+    test_nvm.cpp
 )
 target_include_directories(dali_host_test PRIVATE support)
 target_link_libraries(dali_host_test PRIVATE dali_host GTest::gtest_main)

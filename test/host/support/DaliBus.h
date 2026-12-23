@@ -62,6 +62,8 @@ class DaliBus : public ::testing::Test
   protected:
     Dali::DataLinkLayer::Loop dll;
     Dali::Master master{dll};
+    /** Bus unit of all slaves created by addSlave() / addSlaveWith(). */
+    Dali::BusUnitInfo unit;
     std::deque<std::unique_ptr<Dali::Slave>> slaves;
 
     void SetUp() override
@@ -74,17 +76,17 @@ class DaliBus : public ::testing::Test
     /** Creates a slave with the given device types and initialises it (power on). */
     Dali::Slave &addSlave(std::initializer_list<Dali::DeviceTypes::Base *> deviceTypes = {})
     {
-        auto slave = std::make_unique<Dali::Slave>(dll);
+        auto slave = std::make_unique<Dali::Slave>(dll, unit, 0);
         for (Dali::DeviceTypes::Base *dt : deviceTypes) slave->addDeviceType(*dt);
         slave->init();
         slaves.push_back(std::move(slave));
         return *slaves.back();
     }
 
-    /** Creates a slave, calls setup (busUnit, addMemoryBank, storage, ...) and initialises it. */
-    Dali::Slave &addSlaveWith(std::function<void(Dali::Slave &)> setup)
+    /** Creates a slave with this index in the bus unit, calls setup (addMemoryBank, storage, ...) and initialises it. */
+    Dali::Slave &addSlaveWith(uint8_t index, std::function<void(Dali::Slave &)> setup)
     {
-        auto slave = std::make_unique<Dali::Slave>(dll);
+        auto slave = std::make_unique<Dali::Slave>(dll, unit, index);
         setup(*slave);
         slave->init();
         slaves.push_back(std::move(slave));

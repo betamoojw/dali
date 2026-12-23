@@ -31,9 +31,15 @@ namespace Dali
             unsigned long _nextResponseTimer = 0;
             unsigned long _lastFrameReceived = 0;
 
+            // bus state monitoring (debounced level of the RX pin)
+            bool _busStateToSet = false;
+            bool _busStateDebouncing = false;
+            unsigned long _busStateChanged = 0;
+
             void processReceive();
             void processTransmit();
             void receivedFrame(Frame frame);
+            void processBusState();
 
           public:
             bool transmitFrame(Frame frame) override;
@@ -44,6 +50,7 @@ namespace Dali
             bool transmitting();
             bool busy() override;
             unsigned long &lastFrameReceived();
+            /** true if the bus voltage is present (same as busState()). */
             bool connected();
             size_t transmitQueueSize();
             size_t receiveQueueSize();

@@ -4,11 +4,10 @@ namespace Dali
 {
     namespace MemoryBanks
     {
-        const BusUnitInfo Bank0::DEFAULT_INFO{};
 
         bool Bank0::readLocation(uint8_t location, uint8_t &value)
         {
-            const BusUnitInfo &info = *_info;
+            const BusUnitInfo &info = _info;
 
             if (location >= 0x03 && location <= 0x08)
             {
