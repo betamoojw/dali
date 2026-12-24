@@ -212,6 +212,52 @@ CRC32; missing or damaged records give the factory values.
 The master helpers `selectMemoryLocation()`, `sendReadMemoryLocation()`, `sendEnableWriteMemory()` and
 `sendWriteMemoryLocation()` build the read and write sequences.
 
+## GTIN of OpenDali devices
+
+OpenDali devices are recognized by the GTIN in memory bank 0 (locations 0x03-0x08). It is a GTIN-13 with this structure:
+
+| Digits | Value | Meaning |
+|---|---|---|
+| 1 | `2` | GS1 prefix range 200-299, reserved for restricted circulation |
+| 2-9 | `68657673` | "DALI" as decimal ASCII codes |
+| 10-12 | `000`-`999` | product number, see the list below |
+| 13 | `0`-`9` | GTIN-13 check digit |
+
+```
+unit.setGtin(2686576730015);                        // slave: product 001
+
+bool isOpenDali = gtin / 10000 == 268657673;        // master: gtin read from memory bank 0
+uint16_t product = gtin / 10 % 1000;
+```
+
+**Note:** These numbers are not assigned by GS1 and not guaranteed to be unique worldwide, others may use the same
+range internally. They are meant for prototypes and DIY devices only. Devices that are sold or DALI-2 certified need
+their own GTIN from GS1. Single devices are told apart by the identification number (locations 0x0B-0x12).
+
+### Check digit
+
+Multiply the first 12 digits from left to right alternately by 1 and 3 and add up the results. The check digit is the
+difference to the next multiple of 10 (0 if the sum already is a multiple of 10).
+
+Example for product 001 (`268657673001`):
+
+| Digit | 2 | 6 | 8 | 6 | 5 | 7 | 6 | 7 | 3 | 0 | 0 | 1 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Factor | 1 | 3 | 1 | 3 | 1 | 3 | 1 | 3 | 1 | 3 | 1 | 3 |
+| Result | 2 | 18 | 8 | 18 | 5 | 21 | 6 | 21 | 3 | 0 | 0 | 3 |
+
+The sum is 105, the next multiple of 10 is 110, so the check digit is 110 - 105 = **5** and the GTIN is `2686576730015`.
+
+The library does not verify the check digit, but it is part of every GTIN and must not be left out.
+
+### Available products
+
+| Product number | GTIN | Device |
+|---|---|---|
+| 001 | `2686576730015` | 4 channel RGBW device |
+
+New products get the next free product number and are added to this list.
+
 ## Energy reporting (device type 51, IEC 62386-252)
 
 `Dali::DeviceTypes::Dt51Energy` adds memory bank 202 (active energy and power) to the slave. Bank 202 is common
