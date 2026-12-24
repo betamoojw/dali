@@ -205,6 +205,12 @@ bank1.setNominalLightOutput(4000);      // lm
 bank1.setCri(90);
 ```
 
+Scenes 0-15 (SET SCENE, REMOVE FROM SCENE, GO TO SCENE, QUERY SCENE LEVEL) are built into every slave. The levels
+are stored under the key `g<index>scn`, a slave that is not part of a scene has the level 255 (MASK). There is no
+fading yet, GO TO SCENE changes the level immediately. Device types can add their own values to a scene with the
+`scene...()` functions of `Dali::DeviceTypes::Base`, and store non-volatile values under the key `g<index>dt<type>`
+with `persistentData()` and `markDirty()`.
+
 Changed non-volatile content is saved by `slave.process()` after `DALI_NVM_SAVE_DELAY_US` (2 s) without further
 changes and while the bus is idle. `slave.flush()` saves immediately. Every record carries a layout version and a
 CRC32; missing or damaged records give the factory values.

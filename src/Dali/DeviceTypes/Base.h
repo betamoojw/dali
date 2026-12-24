@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include "Dali/Platform.h"
 #include "Dali/Outputs/Base.h"
 
@@ -28,6 +29,12 @@ namespace Dali
          */
         class Base
         {
+            bool _dirty = false;
+
+          protected:
+            /** A non-volatile value (persistentData()) changed and has to be saved. */
+            void markDirty() { _dirty = true; }
+
           public:
             virtual ~Base() = default;
 
@@ -55,8 +62,40 @@ namespace Dali
             /** The arc power level of the slave changed (0 = off). */
             virtual void levelChanged(Slave &slave, uint8_t oldLevel, uint8_t newLevel) {}
 
-            /** RESET (32) was received. Called before the level is set to the reset value. */
+            /**
+             * RESET (32) was received. Called before the level is set to the reset value.
+             * All scenes are removed as well, sceneRemoved() is not called for them.
+             */
             virtual void reset(Slave &slave) {}
+
+            // Scenes 0-15: the slave stores the level (Slave::sceneLevel()), the device type its additional values (e.g. colour).
+
+            /** SET SCENE (DTR0) was received, the level is already stored. */
+            virtual void sceneStored(Slave &slave, uint8_t scene) {}
+            /** REMOVE FROM SCENE was received, the level is already MASK. */
+            virtual void sceneRemoved(Slave &slave, uint8_t scene) {}
+            /**
+             * GO TO SCENE was received. Called before the level changes, also if the level stays the same
+             * (no levelChanged() then) or the scene level is MASK.
+             */
+            virtual void sceneRecalled(Slave &slave, uint8_t scene) {}
+            /** QUERY SCENE LEVEL was received. */
+            virtual void sceneQueried(Slave &slave, uint8_t scene) {}
+
+            /**
+             * Non-volatile values to persist (max. Storage::Base::DATA_MAX_SIZE bytes), nullptr if there are none.
+             * Stored per slave: loaded before init(), saved some time after a change (markDirty()).
+             * A device type attached to several slaves must not use it.
+             */
+            virtual uint8_t *persistentData() { return nullptr; }
+            virtual size_t persistentSize() const { return 0; }
+            /** Layout version of the persistent data. Increment it when the layout changes, old data is then discarded. */
+            virtual uint8_t persistentVersion() const { return 1; }
+            /** Called after persistentData() was loaded from the storage, before init(). */
+            virtual void persistentLoaded() {}
+
+            bool dirty() const { return _dirty; }
+            void clearDirty() { _dirty = false; }
         };
     } // namespace DeviceTypes
 } // namespace Dali

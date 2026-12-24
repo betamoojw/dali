@@ -30,6 +30,7 @@ namespace Dali
     Slave::Slave(DataLinkLayer::Base &dll, const BusUnitInfo &busUnit, uint8_t index)
         : _dll(dll), _bank0(busUnit, index)
     {
+        _sceneLevels.fill(SCENE_LEVEL_NONE);
     }
 
     bool Slave::addDeviceType(DeviceTypes::Base &deviceType)
@@ -78,6 +79,8 @@ namespace Dali
         // NVM variables first: the power on level below and the device types depend on them
         if (!loadNvmVariables()) generateLongAddress(); // no stored data (factory state)
         _nvmVariablesDirty = false;                      // loaded or generated values need no save
+        loadScenes();
+        loadDeviceTypes();
         DALI_LOGI("Slave<%u>: long address 0x%06lX, short address %u", (unsigned)index(), (unsigned long)_longAddress,
                   (unsigned)_shortAddress);
 
@@ -142,6 +145,15 @@ namespace Dali
         nvmVariableChanged();
     }
 
+    void Slave::sceneLevel(uint8_t scene, uint8_t level)
+    {
+        if (level == _sceneLevels[scene]) return;
+        _sceneLevels[scene] = level;
+        if (!_storage) return; // nothing to save to
+        _scenesDirty = true;
+        scheduleSave();
+    }
+
     void Slave::powerOnLevel(uint8_t level) { nvmByte(_powerOnLevel, level); }
     void Slave::minLevel(uint8_t level) { nvmByte(_minLevel, level); }
     void Slave::maxLevel(uint8_t level) { nvmByte(_maxLevel, level); }
@@ -162,19 +174,10 @@ namespace Dali
             _deviceTypes[i]->process(*this);
         }
 
-        // memory bank content changed by the device (e.g. measurements), not via the bus
-        if (!_nvmPending && _storage)
-        {
-            for (uint8_t i = 0; i < _memoryBankCount; i++)
-            {
-                if (!_memoryBanks[i]->dirty()) continue;
-                _nvmPending = true;
-                _nvmChangeTime = micros();
-                break;
-            }
-        }
+        // device type values, memory bank content changed by the device (e.g. measurements), not via the bus
+        checkDirty();
 
-        // Deferred save of changed NVM variables and memory banks (IEC 62386-102 9.17): after DALI_NVM_SAVE_DELAY_US
+        // Deferred save of changed non-volatile values (IEC 62386-102 9.17): after DALI_NVM_SAVE_DELAY_US
         // without further changes and only while the bus is idle (writing the flash can stall the CPU, e.g. on the RP2040).
         if (_nvmPending && (micros() - _nvmChangeTime) >= DALI_NVM_SAVE_DELAY_US && !_dll.busy())
             saveNonVolatile();
@@ -399,6 +402,32 @@ namespace Dali
             groups(_groups & ~(1 << (command - REMOVE_FROM_GROUP)));
             return;
         }
+        if (command >= GO_TO_SCENE && command < GO_TO_SCENE + 16)
+        {
+            goToScene(command - GO_TO_SCENE);
+            return;
+        }
+        if (command >= DTR_AS_SCENE && command < DTR_AS_SCENE + 16)
+        {
+            const uint8_t scene = command - DTR_AS_SCENE;
+            sceneLevel(scene, _dtr0);
+            for (uint8_t i = 0; i < _deviceTypeCount; i++) _deviceTypes[i]->sceneStored(*this, scene);
+            return;
+        }
+        if (command >= REMOVE_FROM_SCENE && command < REMOVE_FROM_SCENE + 16)
+        {
+            const uint8_t scene = command - REMOVE_FROM_SCENE;
+            sceneLevel(scene, SCENE_LEVEL_NONE);
+            for (uint8_t i = 0; i < _deviceTypeCount; i++) _deviceTypes[i]->sceneRemoved(*this, scene);
+            return;
+        }
+        if (command >= QUERY_SCENE_LEVEL && command < QUERY_SCENE_LEVEL + 16)
+        {
+            const uint8_t scene = command - QUERY_SCENE_LEVEL;
+            for (uint8_t i = 0; i < _deviceTypeCount; i++) _deviceTypes[i]->sceneQueried(*this, scene);
+            answer(_sceneLevels[scene]);
+            return;
+        }
 
         switch (command)
         {
@@ -438,6 +467,7 @@ namespace Dali
                 nvmByte(_fadeRate, 7);
                 nvmByte(_extendedFadeTime, 0);
                 groups(0);
+                for (uint8_t i = 0; i < _sceneLevels.size(); i++) sceneLevel(i, SCENE_LEVEL_NONE);
                 longAddress(DALI_LONG_ADDRESS_NONE);
                 setLevel(254);
                 break;
@@ -576,7 +606,7 @@ namespace Dali
                 break;
 
             default:
-                // TODO: fading (UP, DOWN, using fade time/rate), scenes, GO TO LAST, IDENTIFY, failure states
+                // TODO: fading (UP, DOWN, using fade time/rate), GO TO LAST, IDENTIFY, failure states
                 break;
         }
     }
@@ -660,8 +690,22 @@ namespace Dali
             bank.clearDirty(); // nothing to save to
             return;
         }
+        scheduleSave();
+    }
+
+    void Slave::scheduleSave()
+    {
         _nvmPending = true;
         _nvmChangeTime = micros();
+    }
+
+    void Slave::checkDirty()
+    {
+        if (_nvmPending || !_storage) return;
+        bool dirty = false;
+        for (uint8_t i = 0; i < _memoryBankCount; i++) dirty |= _memoryBanks[i]->dirty();
+        for (uint8_t i = 0; i < _deviceTypeCount; i++) dirty |= _deviceTypes[i]->dirty();
+        if (dirty) scheduleSave();
     }
 
     void Slave::memoryBankKey(const MemoryBanks::Base &bank, char *key, size_t size) const
@@ -697,8 +741,55 @@ namespace Dali
     {
         if (!_storage) return; // nothing to save to
         _nvmVariablesDirty = true;
-        _nvmPending = true;
-        _nvmChangeTime = micros();
+        scheduleSave();
+    }
+
+    void Slave::scenesKey(char *key, size_t size) const
+    {
+        // e.g. "g0scn": scene levels of logical unit 0
+        snprintf(key, size, "g%uscn", (unsigned)_bank0.index());
+    }
+
+    void Slave::loadScenes()
+    {
+        if (!_storage) return;
+        char key[Storage::Base::KEY_MAX_LENGTH + 1];
+        scenesKey(key, sizeof(key));
+        // every value is valid: 0-254 or MASK, limited to min/max level on GO TO SCENE
+        if (_storage->load(key, SCENES_VERSION, _sceneLevels.data(), _sceneLevels.size()))
+            DALI_LOGI("Slave<%u>: scenes loaded", (unsigned)index());
+    }
+
+    bool Slave::saveScenes()
+    {
+        char key[Storage::Base::KEY_MAX_LENGTH + 1];
+        scenesKey(key, sizeof(key));
+        return _storage->save(key, SCENES_VERSION, _sceneLevels.data(), _sceneLevels.size());
+    }
+
+    void Slave::deviceTypeKey(const DeviceTypes::Base &deviceType, char *key, size_t size) const
+    {
+        // e.g. "g0dt8": logical unit 0, device type 8
+        snprintf(key, size, "g%udt%u", (unsigned)_bank0.index(), (unsigned)deviceType.type());
+    }
+
+    void Slave::loadDeviceTypes()
+    {
+        if (!_storage) return;
+        char key[Storage::Base::KEY_MAX_LENGTH + 1];
+        for (uint8_t i = 0; i < _deviceTypeCount; i++)
+        {
+            DeviceTypes::Base &deviceType = *_deviceTypes[i];
+            if (!deviceType.persistentData() || deviceType.persistentSize() == 0) continue;
+            deviceTypeKey(deviceType, key, sizeof(key));
+            // missing or invalid data: the device type keeps its default values
+            if (_storage->load(key, deviceType.persistentVersion(), deviceType.persistentData(), deviceType.persistentSize()))
+            {
+                deviceType.persistentLoaded();
+                DALI_LOGI("Slave<%u>: device type %u loaded", (unsigned)index(), (unsigned)deviceType.type());
+            }
+            deviceType.clearDirty();
+        }
     }
 
     void Slave::nvmKey(char *key, size_t size) const
@@ -787,14 +878,48 @@ namespace Dali
             }
             else
             {
-                // try again later
-                _nvmPending = true;
-                _nvmChangeTime = micros();
+                scheduleSave(); // try again later
                 DALI_LOGE("Slave<%u>: saving NVM variables failed", (unsigned)index());
             }
         }
 
+        if (_scenesDirty)
+        {
+            if (saveScenes())
+            {
+                _scenesDirty = false;
+                DALI_LOGI("Slave<%u>: scenes saved", (unsigned)index());
+            }
+            else
+            {
+                scheduleSave(); // try again later
+                DALI_LOGE("Slave<%u>: saving scenes failed", (unsigned)index());
+            }
+        }
+
         char key[Storage::Base::KEY_MAX_LENGTH + 1];
+        for (uint8_t i = 0; i < _deviceTypeCount; i++)
+        {
+            DeviceTypes::Base &deviceType = *_deviceTypes[i];
+            if (!deviceType.dirty()) continue;
+            if (!deviceType.persistentData() || deviceType.persistentSize() == 0)
+            {
+                deviceType.clearDirty(); // nothing to save
+                continue;
+            }
+            deviceTypeKey(deviceType, key, sizeof(key));
+            if (_storage->save(key, deviceType.persistentVersion(), deviceType.persistentData(), deviceType.persistentSize()))
+            {
+                deviceType.clearDirty();
+                DALI_LOGI("Slave<%u>: device type %u saved", (unsigned)index(), (unsigned)deviceType.type());
+            }
+            else
+            {
+                scheduleSave(); // try again later
+                DALI_LOGE("Slave<%u>: saving device type %u failed", (unsigned)index(), (unsigned)deviceType.type());
+            }
+        }
+
         for (uint8_t i = 0; i < _memoryBankCount; i++)
         {
             MemoryBanks::Base &bank = *_memoryBanks[i];
@@ -807,9 +932,7 @@ namespace Dali
             }
             else
             {
-                // try again later
-                _nvmPending = true;
-                _nvmChangeTime = micros();
+                scheduleSave(); // try again later
                 DALI_LOGE("Slave<%u>: saving memory bank %u failed", (unsigned)index(), (unsigned)bank.number());
             }
         }
@@ -817,6 +940,7 @@ namespace Dali
 
     void Slave::flush()
     {
+        checkDirty();
         if (_nvmPending) saveNonVolatile();
     }
 
@@ -863,6 +987,16 @@ namespace Dali
 
         for (uint8_t i = 0; i < _deviceTypeCount; i++)
             _deviceTypes[i]->levelChanged(*this, oldLevel, level);
+    }
+
+    void Slave::goToScene(uint8_t scene)
+    {
+        // device types first: setLevel() does not call them if the level stays the same
+        for (uint8_t i = 0; i < _deviceTypeCount; i++) _deviceTypes[i]->sceneRecalled(*this, scene);
+
+        // MASK: not part of the scene, the level does not change (limitLevel() would give the max level)
+        const uint8_t level = _sceneLevels[scene];
+        if (level != SCENE_LEVEL_NONE) setLevel(limitLevel(level));
     }
 
     bool Slave::isAddressed(const Frame &frame) const

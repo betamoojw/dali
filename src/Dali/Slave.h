@@ -68,6 +68,8 @@ namespace Dali
         uint8_t _fadeRate = 7;
         /** Extended fade time: multiplier (0-4) in bits 6-4, base (0-15) in bits 3-0, as in DTR0 (9.5.4). */
         uint8_t _extendedFadeTime = 0;
+        /** Levels of the scenes 0-15, SCENE_LEVEL_NONE (MASK) if the slave is not part of the scene. */
+        std::array<uint8_t, 16> _sceneLevels;
 
         uint8_t _dtr0 = 0;
         uint8_t _dtr1 = 0;
@@ -96,11 +98,13 @@ namespace Dali
         bool _writeEnabled = false;
 
         Storage::Base *_storage = nullptr;
-        /** A memory bank or an NVM variable has unsaved changes since _nvmChangeTime. */
+        /** A memory bank, a device type, a scene or an NVM variable has unsaved changes since _nvmChangeTime. */
         bool _nvmPending = false;
         unsigned long _nvmChangeTime = 0;
         /** An NVM variable (short/long address, groups, levels) changed since the last save. */
         bool _nvmVariablesDirty = false;
+        /** A scene level changed since the last save. */
+        bool _scenesDirty = false;
 
         void receivedFrame(Frame frame);
         /** Checks the address byte of a forward frame. true: frame is for this slave, false: ignore it. */
@@ -116,6 +120,8 @@ namespace Dali
         void answer(uint8_t value);
 
         void setLevel(uint8_t level);
+        /** GO TO SCENE. */
+        void goToScene(uint8_t scene);
         /** Clamps a level for DAPC (0 stays 0). */
         uint8_t limitLevel(uint8_t level) const;
         DeviceTypes::Base *findDeviceType(uint8_t type) const;
@@ -130,7 +136,14 @@ namespace Dali
         void checkMemoryBankDirty(MemoryBanks::Base &bank);
         void memoryBankKey(const MemoryBanks::Base &bank, char *key, size_t size) const;
         void loadMemoryBanks();
-        /** Saves the changed NVM variables and memory banks. */
+        void deviceTypeKey(const DeviceTypes::Base &deviceType, char *key, size_t size) const;
+        /** Loads the non-volatile values of the device types. Call before DeviceTypes::Base::init(). */
+        void loadDeviceTypes();
+        /** Starts (or restarts) the delay of the deferred save. */
+        void scheduleSave();
+        /** Schedules a save if a memory bank or device type has changes that are not scheduled yet. */
+        void checkDirty();
+        /** Saves the changed NVM variables, scenes, device type values and memory banks. */
         void saveNonVolatile();
 
         /**
@@ -148,6 +161,18 @@ namespace Dali
         bool saveNvmVariables();
         /** Remembers a change of an NVM variable for the deferred save. */
         void nvmVariableChanged();
+
+        /**
+         * Scene levels, stored as a separate record "g<index>scn" (16 bytes, scene 0 first), so that a damaged
+         * scene record does not affect the short address and groups.
+         */
+        static constexpr uint8_t SCENES_VERSION = 1;
+        void scenesKey(char *key, size_t size) const;
+        /** Missing or invalid data: the slave is not part of any scene. */
+        void loadScenes();
+        bool saveScenes();
+        /** Sets a scene level, marks the record dirty if the value changes. */
+        void sceneLevel(uint8_t scene, uint8_t level);
 
         // Setters of the NVM variables: mark the record dirty if the value changes
         void shortAddress(uint8_t address);
@@ -167,6 +192,8 @@ namespace Dali
         static constexpr uint32_t DALI_LONG_ADDRESS_NONE = 0xFFFFFF;
         /** No device type enabled. */
         static constexpr uint8_t DEVICE_TYPE_NONE = 0xFF;
+        /** Not part of the scene (MASK). */
+        static constexpr uint8_t SCENE_LEVEL_NONE = 0xFF;
 
         /**
          * dll: data link layer, not owned; pass the same instance to all slaves of a bus.
@@ -195,7 +222,7 @@ namespace Dali
         MemoryBanks::Base *memoryBank(uint8_t number);
 
         /**
-         * Non-volatile storage for the NVM variables (short/long address, groups, levels) and memory banks.
+         * Non-volatile storage for the NVM variables (short/long address, groups, levels), scenes, device types and memory banks.
          * Optional, call before init(). One storage can be used by all slaves; they need different indexes.
          */
         void storage(Storage::Base &storage) { _storage = &storage; }
@@ -228,10 +255,16 @@ namespace Dali
         uint8_t fadeTime() const { return _fadeTime; }
         uint8_t fadeRate() const { return _fadeRate; }
         uint8_t extendedFadeTime() const { return _extendedFadeTime; }
+        /** Level of a scene (0-15), SCENE_LEVEL_NONE if the slave is not part of it. */
+        uint8_t sceneLevel(uint8_t scene) const { return scene < _sceneLevels.size() ? _sceneLevels[scene] : SCENE_LEVEL_NONE; }
 
         uint8_t dtr0() const { return _dtr0; }
         uint8_t dtr1() const { return _dtr1; }
         uint8_t dtr2() const { return _dtr2; }
+        // For device types whose commands change the DTRs (e.g. DT8 QUERY COLOUR VALUE)
+        void dtr0(uint8_t value) { _dtr0 = value; }
+        void dtr1(uint8_t value) { _dtr1 = value; }
+        void dtr2(uint8_t value) { _dtr2 = value; }
 
         bool writeEnabled() const { return _writeEnabled; }
     };
