@@ -5,6 +5,7 @@
 #include "Dali/DataLinkLayer/AnswerCollector.h"
 #include "Dali/DataLinkLayer/Base.h"
 #include "Dali/Frame.h"
+#include "Dali/Mutex.h"
 #include "Dali/Receiver/Base.h"
 #include "Dali/Transmitter/Base.h"
 
@@ -17,6 +18,12 @@ namespace Dali
         {
             friend class Receiver::Base;
 
+            /**
+             * Protects _txQueue and _rxQueue: frames are sent from any task and received in the RX task, while
+             * process() runs in another one. Hold it only for the queue access, never while calling the monitors
+             * (they lock the master, which itself calls transmitFrame() while locked: deadlock).
+             */
+            Mutex _queueMutex;
             std::queue<Frame> _txQueue;
             std::queue<Frame> _rxQueue;
 

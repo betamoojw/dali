@@ -28,6 +28,7 @@ namespace DataLinkLayer
         // answers of the slaves on this bus unit are merged into one backward frame (IEC 62386-101 9.6.2)
         if (_answers.collect(frame)) return true;
 
+        MutexLock lock(_queueMutex);
         _txQueue.push(frame);
         return true;
     };
@@ -89,6 +90,7 @@ namespace DataLinkLayer
         _lastFrameReceived = frame.timestamp;
 
         // enqueue the received frame
+        MutexLock lock(_queueMutex);
         _rxQueue.push(frame);
     };
 
@@ -145,10 +147,14 @@ namespace DataLinkLayer
 
     void Hardware::processReceive()
     {
-        if (_rxQueue.empty()) return;
+        Frame rxFrame;
+        {
+            MutexLock lock(_queueMutex);
+            if (_rxQueue.empty()) return;
 
-        Frame rxFrame = _rxQueue.front();
-        _rxQueue.pop();
+            rxFrame = _rxQueue.front();
+            _rxQueue.pop();
+        }
 
         // Serial.printf("Rx<%u>: %u: Frame 0x%08X (S: %u - F: %u)\n", _rxReceiver->pin(), micros(), rxFrame.data, rxFrame.size, rxFrame.flags);
 
@@ -157,16 +163,24 @@ namespace DataLinkLayer
         _answers.begin();
         notifyMonitors(rxFrame);
         Frame answer;
-        if (_answers.end(rxFrame, answer)) _txQueue.push(answer);
+        if (_answers.end(rxFrame, answer))
+        {
+            MutexLock lock(_queueMutex);
+            _txQueue.push(answer);
+        }
     }
 
     void Hardware::processTransmit()
     {
-        if (_txQueue.empty()) return;
-
         if (_txTransmitter->transmitting()) return;
 
-        Frame txFrame = _txQueue.front();
+        Frame txFrame;
+        {
+            MutexLock lock(_queueMutex);
+            if (_txQueue.empty()) return;
+            // stays in the queue until it is sent, only this function removes frames
+            txFrame = _txQueue.front();
+        }
         if (txFrame.flags & DALI_FRAME_BACKWARD)
         {
             // Backward frames must be transmitted 7TE after the previous frame (up to a maximum of 21TE after receiving it) and can potentially cause collisions (e.g., in broadcast mode).
@@ -185,7 +199,10 @@ namespace DataLinkLayer
             // Serial.printf("%u: Check Forward ok (%u)\n", _txTransmitter->pin(), diff);
         }
         _txFrame = txFrame;
-        _txQueue.pop();
+        {
+            MutexLock lock(_queueMutex);
+            _txQueue.pop();
+        }
 
         // Serial.printf("Tx<%u>: %u: Frame 0x%08X (S: %u - F: %u)\n", _txTransmitter->pin(), micros(), _txFrame.data, _txFrame.size, _txFrame.flags);
         if (_txFrame.flags & DALI_FRAME_CORRUPTED)
@@ -208,16 +225,18 @@ namespace DataLinkLayer
 
     bool Hardware::busy()
     {
-        return _txQueue.size() > 0 || _txTransmitter->transmitting() || _rxReceiver->receiving();
+        return transmitQueueSize() > 0 || _txTransmitter->transmitting() || _rxReceiver->receiving();
     }
 
     size_t Hardware::transmitQueueSize()
     {
+        MutexLock lock(_queueMutex);
         return _txQueue.size();
     }
 
     size_t Hardware::receiveQueueSize()
     {
+        MutexLock lock(_queueMutex);
         return _rxQueue.size();
     }
 
